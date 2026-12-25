@@ -38,6 +38,8 @@ use Discord\Parts\Interactions\Interaction;
 use Discord\Repository\Interaction\GlobalCommandRepository;
 use Discord\WebSockets\Event as DiscordEvent;
 use Discord\WebSockets\Intents;
+use React\Dns\Config\Config as DnsConfig;
+use React\Dns\Resolver\ResolverInterface;
 use React\Promise\PromiseInterface;
 
 use function React\Promise\all;
@@ -136,6 +138,9 @@ class Bot extends MessageCommandClient
             // Replaced by the bridge's own `help`, which lists what the asker
             // may actually run and is worded the same on every surface.
             'defaultHelpCommand' => false,
+            // Text/chat bridges do not join voice channels; callers that need
+            // voice can explicitly pass `'disableVoiceClient' => false`.
+            'disableVoiceClient' => true,
         ]);
 
         $this->actions = new ActionRegistry();
@@ -189,16 +194,44 @@ class Bot extends MessageCommandClient
     // ── Wiring ─────────────────────────────────────────────────────────
 
     /**
-     * Reuse DiscordPHP's resolved Windows nameserver for bridge transports.
-     * Do not copy Discord-specific TLS, timeout or address-family settings.
+     * Reuse DiscordPHP's resolved Windows nameserver configuration for bridge
+     * transports. Do not copy Discord-specific TLS, timeout or address-family
+     * settings.
      *
-     * @return array{dns?: non-empty-string}
+     * Since DiscordPHP PR #1614 (v10.79.1+), `socket_options['dns']` is a
+     * {@see DnsConfig} object carrying every resolved nameserver rather than
+     * a single string.
+     *
+     * @return array{dns?: non-empty-string|DnsConfig|ResolverInterface}
      */
     public function windowsDnsSocketOptions(): array
     {
-        $dns = $this->options['socket_options']['dns'] ?? null;
+        return PHP_OS_FAMILY === 'Windows'
+            ? self::dnsSocketOptionsFrom($this->options['socket_options']['dns'] ?? null)
+            : [];
+    }
 
-        return PHP_OS_FAMILY === 'Windows' && is_string($dns) && $dns !== '' ? ['dns' => $dns] : [];
+    /**
+     * Normalize a DiscordPHP `socket_options['dns']` value into connector
+     * socket options, dropping empty strings, booleans, and empty configs.
+     *
+     * @return array{dns?: non-empty-string|DnsConfig|ResolverInterface}
+     */
+    public static function dnsSocketOptionsFrom(mixed $dns): array
+    {
+        if (is_string($dns) && $dns !== '') {
+            return ['dns' => $dns];
+        }
+
+        if ($dns instanceof DnsConfig && $dns->nameservers !== []) {
+            return ['dns' => $dns];
+        }
+
+        if ($dns instanceof ResolverInterface) {
+            return ['dns' => $dns];
+        }
+
+        return [];
     }
 
     /**
